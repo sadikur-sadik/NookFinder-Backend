@@ -768,3 +768,113 @@ app.get('/api/bookings/my-tickets', authMiddleware, async (req: AuthRequest, res
     }).sort({ createdAt: -1 }).toArray();
 
     return res.status(200).json(bookings);
+
+  } catch (error) {
+    console.error("Error retrieving user bookings:", error);
+    return res.status(500).json({ error: "Internal Server Error in bookings server" });
+  }
+});
+
+// POST: Generate workspace vibe and description using Groq AI
+app.post('/api/ai/generate-description', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const { roughIdea, selectedTags } = req.body;
+
+    if (!req.user) {
+      return res.status(401).json({ error: "User session context missing" });
+    }
+
+    if (selectedTags && !Array.isArray(selectedTags)) {
+      return res.status(400).json({ error: "selectedTags must be an array of strings" });
+    }
+
+    const groqApiKey = process.env.GROQ_API_KEY;
+    if (!groqApiKey) {
+      console.error("GROQ_API_KEY environment variable is missing!");
+      return res.status(500).json({ error: "Groq API configuration is missing on the server" });
+    }
+
+    const tagsText = selectedTags && selectedTags.length > 0 ? selectedTags.join(", ") : "None specified";
+    const ideaText = roughIdea ? roughIdea : "No additional details provided";
+
+    const systemPrompt = `You are the NookFinder Workspace AI Content Writer.
+Your task is to write a highly professional, inviting workspace profile.
+You must return a raw JSON object and nothing else. Do not include markdown code block formatting (like \`\`\`json).
+The JSON object must match this schema:
+{
+  "vibe": "A punchy, 1-sentence short vibe pitch under 120 characters.",
+  "description": "A highly engaging, 3-4 sentence full description highlighting productivity factors."
+}`;
+
+    const userPrompt = `Selection tags: ${tagsText}
+Rough description idea: ${ideaText}`;
+
+    console.log("[AI Description] Dispatching request to Groq OpenAI completions...");
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${groqApiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "llama-3.1-8b-instant",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        response_format: { type: "json_object" },
+        temperature: 0.7,
+        max_tokens: 800
+      })
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Groq API returned HTTP error ${response.status}: ${errText}`);
+    }
+
+    const data: any = await response.json();
+    const replyText = data.choices[0].message.content.trim();
+    console.log("[AI Description] Raw response received:", replyText);
+
+    // Parse the JSON output safely
+    const parsedData = JSON.parse(replyText);
+
+    return res.status(200).json(parsedData);
+
+  } catch (error) {
+    console.error("Error in AI description generation endpoint:", error);
+    return res.status(500).json({ error: "Failed to generate AI description" });
+  }
+});
+
+// Health check
+app.get('/health', (_req: Request, res: Response) => {
+  res.status(200).json({ status: 'healthy', timestamp: new Date() });
+});
+
+// 4. STARTUP LIFECYCLE
+async function start() {
+  try {
+    await connectToMongoDB();
+    const server = app.listen(PORT, () => {
+      console.log(`Express standalone server started on port ${PORT}`);
+    });
+
+    const gracefulShutdown = async () => {
+      console.log('Shutting down. Closing database connections...');
+      server.close(async () => {
+        await disconnectFromMongoDB();
+        process.exit(0);
+      });
+    };
+
+    process.on('SIGINT', gracefulShutdown);
+    process.on('SIGTERM', gracefulShutdown);
+  } catch (err) {
+    console.error('Failed to initialize server startup:', err);
+    process.exit(1);
+  }
+}
+
+start();
