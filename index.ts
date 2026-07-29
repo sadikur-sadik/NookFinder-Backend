@@ -612,3 +612,89 @@ Instructions:
     });
 
   } catch (error) {
+    console.error("Error in AI recommendation endpoint:", error);
+    return res.status(500).json({ error: "Failed to generate recommendations. Please try again shortly." });
+  }
+});
+
+// POST: AI Chat Assistant (Platform Concierge)
+app.post('/api/ai/chat', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const { history, newMessage } = req.body;
+    console.log("[AI Chat] Received query:", newMessage);
+
+    // Simple Authentication Check: Just ensure a session exists (NO role-based checks)
+    if (!req.user) {
+      return res.status(401).json({ error: "Authentication session required." });
+    }
+
+    if (!newMessage || typeof newMessage !== 'string' || !newMessage.trim()) {
+      return res.status(400).json({ error: "Invalid message parameter." });
+    }
+
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({ error: "Groq API key is missing on the server." });
+    }
+
+    // Map history to standard OpenAI roles ("user" and "assistant")
+    const messages = [
+      { 
+        role: "system", 
+        content: "You are the NookFinder Platform Concierge, a helpful, polite, and professional assistant designed to help remote workers find and book workspaces. Help users navigate the platform: Home (/), All Nooks (/nooks), About (/about), Add Nook (/items/add), Manage Nooks (/items/manage), and My Tickets (/bookings/my-tickets). Remind users that booking a nook requires a logged-in account, and once booked, they are redirected to their Tickets page to download their PDF/Image passes. Offer general advice on remote-work etiquette in cafes, libraries, and public spaces." 
+      },
+      ...history.map((msg: any) => ({
+        role: msg.role === 'user' ? 'user' : 'assistant',
+        content: msg.content
+      })),
+      { role: "user", content: newMessage }
+    ];
+
+    console.log("[AI Chat] Dispatching request to Groq OpenAI completions...");
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "llama-3.1-8b-instant", // High-performance, blazing fast model
+        messages,
+        temperature: 0.7,
+        max_tokens: 800
+      })
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Groq API returned HTTP error ${response.status}: ${errText}`);
+    }
+
+    const data: any = await response.json();
+    const reply = data.choices[0].message.content;
+    
+    console.log("[AI Chat] Response successfully generated.");
+    return res.status(200).json({ response: reply.trim() });
+
+  } catch (error: any) {
+    console.error("Error in AI Chat Concierge endpoint:", error);
+    return res.status(500).json({ error: "Failed to generate response. Please try again shortly." });
+  }
+});
+
+// POST: Create a new workspace booking ticket
+app.post('/api/bookings', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const { nookId, bookingDate, feesPaid, timezone } = req.body;
+    
+    if (!nookId || !bookingDate || !feesPaid) {
+      return res.status(400).json({ error: "Missing required booking details" });
+    }
+
+    if (!req.user) {
+      return res.status(401).json({ error: "User session context missing" });
+    }
+
+    const hex24Regex = /^[0-9a-fA-F]{24}$/;
+    if (!hex24Regex.test(nookId)) {
+      return res.status(400).json({ error: "Invalid nook ID format" });
