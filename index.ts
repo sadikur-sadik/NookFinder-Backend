@@ -6,7 +6,6 @@ import { jwtVerify } from 'jose-cjs';
 
 dotenv.config();
 
-const PORT = process.env.PORT || 5000;
 const MONGODB_URI = process.env.MONGODB_URI;
 
 if (!MONGODB_URI) {
@@ -18,9 +17,12 @@ if (!MONGODB_URI) {
 const client = new MongoClient(MONGODB_URI);
 export const db = client.db("nookfinder");
 
+let isConnected = false;
 async function connectToMongoDB() {
+  if (isConnected) return;
   try {
     await client.connect();
+    isConnected = true;
     console.log("Connected successfully to MongoDB Atlas database from Express root.");
   } catch (err) {
     console.error("Failed to connect to MongoDB Atlas:", err);
@@ -72,6 +74,16 @@ app.use(cors({
 }));
 
 app.use(express.json());
+
+// Global MongoDB lazy connection middleware (for Vercel Serverless environment support)
+app.use(async (_req: Request, _res: Response, next: NextFunction) => {
+  try {
+    await connectToMongoDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Hybrid Authentication Middleware
 export async function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
@@ -873,30 +885,31 @@ app.get('/health', (_req: Request, res: Response) => {
   res.status(200).json({ status: 'healthy', timestamp: new Date() });
 });
 
-// 4. STARTUP LIFECYCLE
-async function start() {
-  try {
-    await connectToMongoDB();
-    const server = app.listen(PORT, () => {
-      console.log(`Express standalone server started on port ${PORT}`);
-    });
-
-    const gracefulShutdown = async () => {
-      console.log('Shutting down. Closing database connections...');
-      server.close(async () => {
-        await disconnectFromMongoDB();
-        process.exit(0);
-      });
-    };
-
-    process.on('SIGINT', gracefulShutdown);
-    process.on('SIGTERM', gracefulShutdown);
-  } catch (err) {
-    console.error('Failed to initialize server startup:', err);
-    process.exit(1);
-  }
-}
-
-start();
-
+// 1. Export the Express app instance (CRITICAL for Vercel Serverless mounting)
 export default app;
+
+// 2. Only run the MongoDB connection and app.listen() if we are in local development
+if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
+  const PORT = process.env.PORT || 5000;
+  
+  connectToMongoDB()
+    .then(() => {
+      const server = app.listen(Number(PORT), '0.0.0.0', () => {
+        console.log(`[Local Dev Server] Running successfully on port ${PORT}`);
+      });
+
+      const gracefulShutdown = async () => {
+        console.log('Shutting down. Closing database connections...');
+        server.close(async () => {
+          await disconnectFromMongoDB();
+          process.exit(0);
+        });
+      };
+
+      process.on('SIGINT', gracefulShutdown);
+      process.on('SIGTERM', gracefulShutdown);
+    })
+    .catch((err) => {
+      console.error("Local database connection failure:", err);
+    });
+}
