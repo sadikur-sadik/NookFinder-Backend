@@ -2,6 +2,7 @@ import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import { MongoClient, ObjectId } from 'mongodb';
 import dotenv from 'dotenv';
+import { jwtVerify } from 'jose-cjs';
 
 dotenv.config();
 
@@ -99,38 +100,57 @@ export async function authMiddleware(req: AuthRequest, res: Response, next: Next
       return res.status(401).json({ error: "Authentication session is required." });
     }
 
-    // 3. Query the native MongoDB 'session' collection
-    const sessionDoc = await db.collection("session").findOne({ token: token });
+    let userId: string | null = null;
 
-    if (!sessionDoc) {
-      console.warn("[Auth Middleware] Session token not found in database.");
-      return res.status(401).json({ error: "Invalid session token." });
+    // 3. Attempt JWT Verification using jose-cjs (using BETTER_AUTH_SECRET or JWT_SECRET)
+    try {
+      const secret = process.env.BETTER_AUTH_SECRET || process.env.JWT_SECRET || 'fallback-secret';
+      const secretKey = new TextEncoder().encode(secret);
+      const { payload } = await jwtVerify(token, secretKey);
+      if (payload) {
+        userId = (payload.userId || payload.sub) as string;
+        console.log("[Auth Middleware] JWT verified successfully for user ID:", userId);
+      }
+    } catch (jwtError: any) {
+      console.log(`[Auth Middleware] JWT verification failed/bypassed: ${jwtError.message}`);
     }
 
-    // 4. Verify if the session has expired
-    const isExpired = new Date() > new Date(sessionDoc.expiresAt);
-    if (isExpired) {
-      console.warn("[Auth Middleware] Session token has expired.");
-      return res.status(401).json({ error: "Session has expired. Please log in again." });
+    // 4. If not verified via JWT, look up the session token in the database
+    if (!userId) {
+      const sessionDoc = await db.collection("session").findOne({ token: token });
+      if (sessionDoc) {
+        // Verify if session has expired
+        const isExpired = new Date() > new Date(sessionDoc.expiresAt);
+        if (isExpired) {
+          console.warn("[Auth Middleware] Database session has expired.");
+          return res.status(401).json({ error: "Session has expired. Please log in again." });
+        }
+        userId = sessionDoc.userId;
+      }
     }
 
-    // 5. Query the 'user' collection using the sessionDoc.userId (supporting both string and ObjectId check)
-    const userIdStr = sessionDoc.userId;
+    if (!userId) {
+      console.warn("[Auth Middleware] Invalid session or JWT token.");
+      return res.status(401).json({ error: "Unauthorized: Invalid session or JWT token." });
+    }
+
+    // 5. Query the 'user' collection using the resolved userId (supporting both string and ObjectId check)
+    const userIdStr = userId;
     let userIdObj: any = null;
     try {
-      userIdObj = new ObjectId(sessionDoc.userId);
+      userIdObj = new ObjectId(userId);
     } catch (_) {}
 
     const userDoc = await db.collection("user").findOne({
       $or: [
         { _id: userIdStr },
         { _id: userIdObj },
-        { id: sessionDoc.userId }
+        { id: userIdStr }
       ]
     });
 
     if (!userDoc) {
-      console.warn(`[Auth Middleware] User not found for ID: ${sessionDoc.userId}`);
+      console.warn(`[Auth Middleware] User not found for ID: ${userId}`);
       return res.status(401).json({ error: "Authenticated user profile not found." });
     }
 
