@@ -698,3 +698,73 @@ app.post('/api/bookings', authMiddleware, async (req: AuthRequest, res: Response
     const hex24Regex = /^[0-9a-fA-F]{24}$/;
     if (!hex24Regex.test(nookId)) {
       return res.status(400).json({ error: "Invalid nook ID format" });
+    }
+
+    const nooksCollection = db.collection("nooks");
+    const nook = await nooksCollection.findOne({ _id: new ObjectId(nookId) });
+
+    if (!nook) {
+      return res.status(404).json({ error: "Nook workspace not found" });
+    }
+
+    // Safely parse host/owner ID
+    let ownerIdObj: any = nook.userId;
+    if (typeof nook.userId === 'string' && hex24Regex.test(nook.userId)) {
+      ownerIdObj = new ObjectId(nook.userId);
+    }
+
+    // Generate secure 8-character ticket code starting with NF- (e.g. NF-82A9C)
+    const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let codeStr = '';
+    for (let i = 0; i < 5; i++) {
+      codeStr += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    const ticketCode = `NF-${codeStr}`;
+
+    const bookingDoc = {
+      nookId: new ObjectId(nookId),
+      nookName: nook.name,
+      nookAddress: nook.address,
+      buyerId: new ObjectId(req.user.userId),
+      buyerName: req.user.userName,
+      buyerEmail: req.user.userEmail,
+      ownerId: ownerIdObj,
+      ownerName: nook.userName || 'Independent Owner',
+      bookingDate,
+      feesPaid,
+      ticketCode,
+      timezone: timezone || nook.timezone || 'UTC',
+      createdAt: new Date()
+    };
+
+    const result = await db.collection("bookings").insertOne(bookingDoc);
+
+    return res.status(201).json({
+      success: true,
+      bookingId: result.insertedId.toString()
+    });
+
+  } catch (error) {
+    console.error("Error creating booking ticket:", error);
+    return res.status(500).json({ error: "Internal Server Error in bookings server" });
+  }
+});
+
+// GET: Retrieve bookings for the logged-in buyer
+app.get('/api/bookings/my-tickets', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ error: "User session context missing" });
+    }
+
+    const buyerIdObj = new ObjectId(req.user.userId);
+    
+    // Support queries matching both ObjectId and string formats
+    const bookings = await db.collection("bookings").find({
+      $or: [
+        { buyerId: buyerIdObj },
+        { buyerId: req.user.userId }
+      ]
+    }).sort({ createdAt: -1 }).toArray();
+
+    return res.status(200).json(bookings);
