@@ -438,3 +438,177 @@ app.post('/api/ai/recommend', authMiddleware, async (req: AuthRequest, res: Resp
 
     if (!goals || typeof goals !== 'string' || !goals.trim()) {
       return res.status(400).json({ error: "Invalid goals parameter" });
+    }
+
+    if (!req.user) {
+      return res.status(401).json({ error: "User session context missing" });
+    }
+
+    // Retrieve raw database nooks context
+    const nooksCollection = db.collection("nooks");
+    const allNooks = await nooksCollection.find({}).toArray();
+    console.log(`[AI Assistant] Retrieved ${allNooks.length} nooks from database.`);
+
+    // Pre-query Check: If no workspaces are registered, short-circuit
+    if (!allNooks || allNooks.length === 0) {
+      return res.status(200).json({
+        success: true,
+        reasoning: "There are currently no workspaces registered in our database. Please add some nooks first!",
+        nooks: []
+      });
+    }
+
+    // Map raw list to compact layout matching the requested interface
+    interface CompactNook {
+      id: string;
+      name: string;
+      type: string;
+      address: string;
+      noiseLevel: string;
+      outletDensity: string;
+      wifiSpeed: string;
+      wifiSpeedVal: number;
+      openingTime: string;
+      closingTime: string;
+      foodAvailable: string;
+      vibe: string;
+      description: string;
+      feeType: "none" | "hourly" | "daily" | "weekly" | "monthly";
+      feeAmount?: number;
+      timezone: string;
+    }
+
+    const compactNooks: CompactNook[] = allNooks.map(n => {
+      const fees = n.fees || { type: "none" };
+      return {
+        id: n._id.toString(),
+        name: n.name,
+        type: n.type,
+        address: n.address || "",
+        noiseLevel: n.noiseLevel,
+        outletDensity: n.outletDensity,
+        wifiSpeed: `${Number(n.wifiSpeed) || 0} Mbps`,
+        wifiSpeedVal: Number(n.wifiSpeed) || 0,
+        openingTime: n.openingTime || "",
+        closingTime: n.closingTime || "",
+        foodAvailable: n.foodAvailable ? "Yes" : "No",
+        vibe: n.vibe || "",
+        description: n.description || "",
+        feeType: fees.type,
+        feeAmount: fees.amount,
+        timezone: n.timezone || "UTC"
+      };
+    });
+
+    const prompt = `
+You are the NookFinder Daily Productivity Matcher assistant.
+Your task is to analyze the user's query/goals and recommend the most suitable workspaces from our catalog.
+
+User's Query / Workday Goals:
+"${goals}"
+
+Workspace Catalog (JSON format):
+${JSON.stringify(compactNooks, null, 2)}
+
+Instructions:
+1. Parse the user's query/goals carefully. It could represent general workday goals (e.g., "somewhere quiet to make calls"), specific keywords/phrases (e.g., "Abundant Power", "Dhanmondi"), or numbers/codes (e.g., "75" or "180").
+2. Judge every single word and field of each item in the workspace catalog. Inspect the name, type, address, noise level, outlet density, wifi speed, opening/closing times, food availability, vibe, description, and fees.
+3. Match keywords and numbers precisely:
+   - If the user writes "75" or "75 Mbps", look for any workspace with a wifiSpeed containing "75" or a wifiSpeedVal of 75, or "75" in its address/description/name.
+   - If the user writes "Abundant Power", look for workspaces that have an outletDensity of "Abundant" or mentions of "power", "outlets", "sockets", "charging" in their name, vibe, or description.
+   - If the user writes "Dhanmondi" or "Dhaka" or "Green Corner", match it to workspaces containing those terms in their address, name, or description.
+4. Recommend up to 2 workspaces that match the query best. If only 1 workspace matches the specific query (especially for strict/literal keyword matches), you may return just that 1 workspace ID in 'recommendedNookIds'. If no workspace matches, you can return an empty list.
+5. Write a professional reasoning explanation explaining how the recommended workspaces match the user's query.
+`;
+
+    const groqApiKey = process.env.GROQ_API_KEY;
+    if (!groqApiKey) {
+      console.error("GROQ_API_KEY is missing from server environment variables.");
+      return res.status(500).json({ error: "Groq API key configuration is missing on the server." });
+    }
+
+    console.log("[AI Assistant] Dispatching recommendation search to Groq OpenAI completions...");
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${groqApiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "llama-3.1-8b-instant",
+        messages: [
+          {
+            role: "system",
+            content: "You are the NookFinder Daily Productivity Matcher assistant. Return JSON output matching this schema: {'reasoning': 'Detailed match explanation string', 'recommendedNookIds': ['nook_id_1', 'nook_id_2']}. Do not include markdown code block syntax (such as \`\`\`json) in the response."
+          },
+          { role: "user", content: prompt }
+        ],
+        response_format: { type: "json_object" },
+        temperature: 0.7,
+        max_tokens: 800
+      })
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Groq API returned HTTP error ${response.status}: ${errText}`);
+    }
+
+    const responseData: any = await response.json();
+    const responseText = responseData.choices[0].message.content.trim();
+    console.log("[AI Assistant] Raw Response received from Groq:", responseText);
+
+    // Safe JSON cleaning and parsing
+    const cleanJSON = responseText.replace(/```json|```/gi, "").trim();
+    let parsedOutput: { reasoning: string; recommendedNookIds: string[] };
+    try {
+      parsedOutput = JSON.parse(cleanJSON);
+    } catch (parseError) {
+      console.error("[AI Assistant] JSON Parsing failed. Attempting regex extraction...", responseText, parseError);
+      const idMatch = responseText.match(/"recommendedNookIds":\s*\[([^\]]+)\]/);
+      const reasoningMatch = responseText.match(/"reasoning":\s*"([^"]+)"/);
+      const extractedIds = idMatch ? idMatch[1].replace(/"/g, "").split(",").map((id: string) => id.trim()) : [];
+      const extractedReasoning = reasoningMatch ? reasoningMatch[1] : "Matched based on search criteria.";
+      parsedOutput = { reasoning: extractedReasoning, recommendedNookIds: extractedIds };
+    }
+
+    const recommendedIds = parsedOutput.recommendedNookIds || [];
+    console.log("[AI Assistant] AI Recommended IDs:", recommendedIds);
+    
+    // Hydrate database records using both string and ObjectId lookups ($or)
+    const hex24Regex = /^[0-9a-fA-F]{24}$/;
+    const validIds = recommendedIds.filter((id: any) => typeof id === 'string' && hex24Regex.test(id));
+
+    if (validIds.length === 0) {
+      return res.status(200).json({
+        success: true,
+        reasoning: parsedOutput.reasoning,
+        nooks: []
+      });
+    }
+
+    const queryConditions: any[] = [];
+    validIds.forEach(id => {
+      queryConditions.push({ _id: id }); // String check (for seed data)
+      try {
+        queryConditions.push({ _id: new ObjectId(id) }); // ObjectId check (for form-created data)
+      } catch (e) {}
+    });
+
+    // Query using $or to support both ID formats concurrently
+    const matchedNooks = await nooksCollection.find({ $or: queryConditions }).toArray();
+    console.log(`[AI Assistant] Hydrated ${matchedNooks.length} matched nooks from MongoDB.`);
+
+    // Map `_id` to string for easier frontend serialization
+    const hydratedNooks = matchedNooks.map(n => ({
+      ...n,
+      _id: n._id.toString()
+    }));
+
+    return res.status(200).json({
+      success: true,
+      reasoning: parsedOutput.reasoning,
+      nooks: hydratedNooks
+    });
+
+  } catch (error) {
