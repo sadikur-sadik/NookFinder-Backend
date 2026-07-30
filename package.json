@@ -4,9 +4,9 @@
   "description": "Backend API server for NookFinder",
   "main": "index.js",
   "scripts": {
-    "build": "tsc",
-    "start": "node index.js",
-    "dev": "ts-node index.ts"
+    "build": "node init && tsc",
+    "start": "node init && node index.js",
+    "dev": "node init && ts-node index.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",
