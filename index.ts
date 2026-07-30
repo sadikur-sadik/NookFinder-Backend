@@ -59,8 +59,8 @@ export interface AuthRequest extends Request {
 
 const app = express();
 
-// Enable CORS for frontend local server
-const allowedOrigins = ['http://localhost:3000', 'http://127.0.0.1:3000'];
+// Enable CORS for frontend local and production servers
+const allowedOrigins = ['http://localhost:3000', 'http://127.0.0.1:3000', 'https://nook-finder.vercel.app'];
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
@@ -887,6 +887,13 @@ app.get('/health', (_req: Request, res: Response) => {
 
 // 1. Export the Express app instance (CRITICAL for Vercel Serverless mounting)
 export default app;
+
+// CommonJS compatibility export override (critical for Vercel imports when compiled with tsc CommonJS)
+// @ts-ignore
+if (typeof module !== 'undefined') {
+  // @ts-ignore
+  module.exports = app;
+}
 
 // 2. Only run the MongoDB connection and app.listen() if we are in local development
 if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
