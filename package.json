@@ -3,9 +3,6 @@
   "version": "1.0.0",
   "description": "Backend API server for NookFinder",
   "main": "index.js",
-  "engines": {
-    "node": "24.x"
-  },
   "scripts": {
     "build": "tsc",
     "start": "node index.js",
