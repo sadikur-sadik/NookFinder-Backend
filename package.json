@@ -4,7 +4,7 @@
   "description": "Backend API server for NookFinder",
   "main": "index.js",
   "engines": {
-    "node": "20.x"
+    "node": "24.x"
   },
   "scripts": {
     "build": "tsc",
